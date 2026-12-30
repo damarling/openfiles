@@ -27,3 +27,10 @@ fun transfer(source: File, dir: File, move: Boolean) {
     }
     if (move) check(source.deleteRecursively()) { "Copied, but couldn't remove all of the original" }
 }
+
+const val LIMIT = 500
+
+/** Every file and folder below dir, skipping Android's private app folders. */
+fun walk(dir: File, hidden: Boolean): Sequence<File> = dir.walkTopDown()
+    .onEnter { it == dir || ((hidden || !it.isHidden) && !(it.name == "data" && it.parentFile?.name == "Android")) }
+    .filter { it != dir && (hidden || !it.isHidden) }

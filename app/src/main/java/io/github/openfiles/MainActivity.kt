@@ -31,6 +31,8 @@ import java.io.File
 class MainActivity : ComponentActivity() {
     private var granted by mutableStateOf(false)
 
+    var clip by mutableStateOf<Pair<File, Boolean>?>(null) // file, isMove
+
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
         enableEdgeToEdge()
@@ -38,7 +40,7 @@ class MainActivity : ComponentActivity() {
             MaterialTheme(if (isSystemInDarkTheme()) darkColorScheme() else lightColorScheme()) {
                 Surface(Modifier.fillMaxSize()) {
                     Box(Modifier.safeDrawingPadding()) {
-                        if (granted) Browser()
+                        if (granted) App()
                         else Column(Modifier.padding(24.dp)) {
                             Text("Open Files needs storage access to show your files.")
                             Button(onClick = ::askAccess) { Text("Grant access") }
@@ -77,22 +79,50 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-fun MainActivity.Browser() {
+fun MainActivity.App() {
+    var start by rememberSaveable { mutableStateOf<String?>(null) }
+    var category by rememberSaveable { mutableStateOf<Category?>(null) }
+    val folder = start
+    if (folder == null && category == null) Home({ start = it }, { category = it })
+    else Browser(folder ?: Environment.getExternalStorageDirectory().path, category) { start = null; category = null }
+}
+
+@Composable
+fun MainActivity.Browser(start: String, category: Category?, goHome: () -> Unit) {
     val root = Environment.getExternalStorageDirectory()
-    var path by rememberSaveable { mutableStateOf(root.path) }
+    var path by rememberSaveable { mutableStateOf(start) }
+    var query by rememberSaveable { mutableStateOf("") }
+    var loading by remember { mutableStateOf(true) }
     val dir = File(path)
     var hidden by rememberSaveable { mutableStateOf(false) }
     var version by remember { mutableIntStateOf(0) }
     var files by remember { mutableStateOf<List<File>?>(emptyList()) }
-    var clip by remember { mutableStateOf<Pair<File, Boolean>?>(null) } // file, isMove
     var naming by remember { mutableStateOf<Pair<Boolean, File?>?>(null) } // open, file to rename
     var deleting by remember { mutableStateOf<File?>(null) }
     var busy by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
 
-    LaunchedEffect(path, hidden, version) {
-        files = withContext(Dispatchers.IO) { list(dir, hidden) }
+    LaunchedEffect(path, hidden, version, query) {
+        loading = true
+        if (query.isNotBlank()) delay(300)
+        files = withContext(Dispatchers.IO) {
+            if (category == null && query.isBlank()) list(dir, hidden)
+            else {
+                val found = walk(if (category == null) dir else root, hidden)
+                    .onEach { ensureActive() }
+                    .filter { it.name.contains(query.trim(), ignoreCase = true) }
+                if (category == null) found.take(LIMIT).toList()
+                else found.filter { it.isFile && (category.extensions.isEmpty() || it.extension.lowercase() in category.extensions) }
+                    .sortedByDescending { it.lastModified() }.take(LIMIT).toList()
+            }
+        }
+        loading = false
+    }
+    fun back() {
+        if (query.isNotEmpty()) query = ""
+        else if (category != null || path == root.path) goHome()
+        else path = dir.parent ?: root.path
     }
     fun run(block: () -> Unit) {
         busy = true
@@ -103,29 +133,39 @@ fun MainActivity.Browser() {
             version++
         }
     }
-    BackHandler(path != root.path) { path = dir.parent ?: root.path }
+    BackHandler { back() }
 
     Column {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = { path = dir.parent!! }, enabled = path != root.path) { Text("Up") }
-            Text(if (path == root.path) "Internal storage" else dir.name, Modifier.weight(1f), maxLines = 1)
+            TextButton(onClick = ::back) { Text("Back") }
+            Text(category?.name ?: if (path == root.path) "Internal storage" else dir.name, Modifier.weight(1f), maxLines = 1)
             TextButton(onClick = { hidden = !hidden }) { Text(if (hidden) "Hide dotfiles" else "Show all") }
-            TextButton(onClick = { naming = true to null }, enabled = !busy) { Text("New folder") }
+            if (category == null) TextButton(onClick = { naming = true to null }, enabled = !busy) { Text("New folder") }
         }
-        if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+        OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+            placeholder = { Text(if (category == null) "Search this folder and subfolders" else "Search ${category.name}") },
+            singleLine = true)
+        if (busy || loading) LinearProgressIndicator(Modifier.fillMaxWidth())
         LazyColumn(Modifier.weight(1f)) {
-            if (files.isNullOrEmpty()) item {
-                Text(if (files == null) "Android won't let apps read this folder." else "This folder is empty.", Modifier.padding(16.dp))
+            if (!loading && files.isNullOrEmpty()) item {
+                Text(if (files == null) "Android won't let apps read this folder." else "Nothing found.", Modifier.padding(16.dp))
+            }
+            if ((category != null || query.isNotBlank()) && files?.size == LIMIT) item {
+                Text("Showing $LIMIT results. Search to narrow them down.", Modifier.padding(16.dp))
             }
             items(files.orEmpty(), key = { it.path }) { file ->
                 var menu by remember { mutableStateOf(false) }
                 ListItem(
                     modifier = Modifier.clickable {
-                        if (file.isDirectory) path = file.path else send(file, Intent.ACTION_VIEW)
+                        if (file.isDirectory) { path = file.path; query = "" } else send(file, Intent.ACTION_VIEW)
                     },
-                    leadingContent = { Text(if (file.isDirectory) "📁" else "📄") },
+                    leadingContent = { FileIcon(file) },
                     headlineContent = { Text(file.name) },
-                    supportingContent = { if (file.isFile) Text(Formatter.formatShortFileSize(context, file.length())) },
+                    supportingContent = {
+                        val size = if (file.isFile) Formatter.formatShortFileSize(context, file.length()) else ""
+                        val place = if (category != null || query.isNotBlank()) file.parent?.removePrefix(root.path) else null
+                        Text(listOfNotNull(size, place).filter { it.isNotEmpty() }.joinToString("  "))
+                    },
                     trailingContent = {
                         Box {
                             TextButton(onClick = { menu = true }, enabled = !busy) { Text("⋮") }
@@ -143,7 +183,7 @@ fun MainActivity.Browser() {
                 )
             }
         }
-        clip?.let { (source, move) ->
+        if (category == null && query.isBlank()) clip?.let { (source, move) ->
             Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(source.name, Modifier.weight(1f), maxLines = 1)
                 TextButton(onClick = { clip = null }) { Text("Cancel") }
@@ -165,7 +205,7 @@ fun MainActivity.Browser() {
                 TextButton(onClick = {
                     naming = null
                     run {
-                        val target = child(dir, name)
+                        val target = child(old?.parentFile ?: dir, name)
                         check(old?.renameTo(target) ?: target.mkdir()) { "Couldn't save $name" }
                     }
                 }) { Text("Save") }
