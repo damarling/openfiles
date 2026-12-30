@@ -1,5 +1,5 @@
 # Open Files
-A small open source Android file manager (Android 8+). Browse, open, share, copy, move, rename, delete, create folders.
+A small open source Android file manager (Android 8+). Home shortcuts, search, thumbnails, open, share, copy, move, rename, delete, create folders.
 
 ## Build
 Push to GitHub. The **Build** workflow produces a debug APK under Actions > run > Artifacts.
